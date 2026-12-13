@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IoT Auth Console</title>
+<style>
+:root{--bg:#eef2f4;--panel:#fff;--ink:#14232b;--mute:#5d6f78;--line:#d3dde2;--accent:#0b6e6e;--bad:#b3261e;--warn:#9a6700;--ok:#1b7a43}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a1f;--panel:#16252c;--ink:#e6eef1;--mute:#93a6af;--line:#2a3d46;--accent:#4fc3c3;--bad:#ff8a80;--warn:#e3b341;--ok:#5fd18a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:920px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem;margin:8px 0 2px}h2{font-size:1rem;margin:0 0 10px}
+p.sub{margin:0 0 16px;color:var(--mute)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+input,button{font:inherit;padding:9px 11px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input{width:100%;margin-bottom:8px}
+button{background:var(--accent);color:#fff;border:0;cursor:pointer}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent);padding:5px 9px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px}.row input{margin:0}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.stat b{display:block;font-size:1.6rem}.stat span{color:var(--mute);font-size:.85rem}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tag{padding:2px 8px;border-radius:99px;border:1px solid currentColor;font-size:.8rem}
+.active{color:var(--ok)}.revoked,.alert{color:var(--bad)}.warn{color:var(--warn)}
+.log{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:.88rem}
+.log time{color:var(--mute);min-width:70px}
+code{word-break:break-all;background:var(--bg);padding:2px 5px;border-radius:4px}
+.secret{border:1px dashed var(--warn);border-radius:6px;padding:10px;margin-top:10px}
+#err{color:var(--bad);min-height:1.3em}
+@media(max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<h1>IoT Auth Console</h1>
+<p class="sub">Register devices, watch authentication events and revoke compromised devices.</p>
+
+<section id="connect">
+  <h2>Connect to server</h2>
+  <input id="url" placeholder="Server URL, e.g. http://192.168.1.10:5000" autocapitalize="off">
+  <input id="key" type="password" placeholder="Admin key">
+  <button id="go">Connect</button>
+  <div id="err" role="alert"></div>
+</section>
+
+<div id="app" hidden>
+  <section class="stats">
+    <div class="stat"><b id="s-total">0</b><span>Devices</span></div>
+    <div class="stat"><b id="s-active">0</b><span>Active</span></div>
+    <div class="stat"><b id="s-revoked">0</b><span>Revoked</span></div>
+    <div class="stat"><b id="s-alerts">0</b><span>Alerts, last 24h</span></div>
+  </section>
+
+  <section>
+    <h2>Register device</h2>
+    <div class="row"><input id="name" placeholder="Device name, e.g. Kitchen sensor"><button id="reg">Register</button></div>
+    <div id="secret" class="secret" hidden></div>
+  </section>
+
+  <section>
+    <h2>Devices</h2>
+    <div class="scroll"><table><thead><tr><th>Name</th><th>ID</th><th>Status</th><th>Failed</th><th>Last seen</th><th></th></tr></thead><tbody id="devs"></tbody></table></div>
+  </section>
+
+  <section><h2>Security events</h2><div id="logs"></div></section>
+  <section><h2>Latest telemetry</h2><div class="scroll"><table><tbody id="tele"></tbody></table></div></section>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let base = "", key = "", timer;
+try { $("url").value = localStorage.getItem("url") || ""; } catch (e) {}
+
+async function api(path, method = "GET", body) {
+  const r = await fetch(base + "/api" + path, {
+    method, headers: { "Content-Type": "application/json", "X-Admin-Key": key },
+    body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ago = t => !t ? "never" : (s => s < 60 ? s + "s ago" : s < 3600 ? Math.floor(s / 60) + "m ago" : Math.floor(s / 3600) + "h ago")(Math.floor(Date.now() / 1000 - t));
+
+async function refresh() {
+  try {
+    const [st, devs, logs, tele] = await Promise.all([api("/stats"), api("/devices"), api("/logs"), api("/telemetry")]);
+    for (const k of ["total", "active", "revoked", "alerts"]) $("s-" + k).textContent = st[k];
+    $("devs").innerHTML = devs.map(d => `<tr><td>${esc(d.name)}</td><td><code>${esc(d.id)}</code></td>
+      <td><span class="tag ${d.status}">${d.status}${d.locked_until * 1000 > Date.now() ? ", locked" : ""}</span></td>
+      <td>${d.fails}</td><td>${ago(d.last_seen)}</td>
+      <td>${d.status === "active" ? `<button class="ghost" data-act="revoke" data-id="${d.id}">Revoke</button> ` : ""}
+      ${d.fails ? `<button class="ghost" data-act="unlock" data-id="${d.id}">Unlock</button>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="6">No devices yet. Register one above.</td></tr>`;
+    $("logs").innerHTML = logs.map(l => `<div class="log"><time>${ago(l.ts)}</time>
+      <span class="${l.level}"><b>${esc(l.device_id || "unknown")}</b> ${esc(l.event)}</span></div>`).join("")
+      || "No events yet.";
+    $("tele").innerHTML = tele.map(t => `<tr><td>${ago(t.ts)}</td><td><code>${esc(t.device_id)}</code></td><td>${esc(t.payload)}</td></tr>`).join("")
+      || `<tr><td>No telemetry received yet.</td></tr>`;
+  } catch (e) { $("err").textContent = e.message; }
+}
+
+$("go").onclick = async () => {
+  base = $("url").value.trim().replace(/\/$/, ""); key = $("key").value;
+  $("err").textContent = "";
+  try {
+    await api("/stats");
+    try { localStorage.setItem("url", base); } catch (e) {}
+    $("connect").hidden = false; $("app").hidden = false;
+    $("key").value = "";
+    clearInterval(timer); refresh(); timer = setInterval(refresh, 5000);
+  } catch (e) { $("err").textContent = "Could not connect: " + e.message; }
+};
+
+$("reg").onclick = async () => {
+  const name = $("name").value.trim();
+  if (!name) return;
+  try {
+    const d = await api("/devices", "POST", { name });
+    $("secret").hidden = false;
+    $("secret").innerHTML = `Copy these now. The secret is not shown again.<br>Device ID: <code>${esc(d.device_id)}</code><br>Secret: <code>${esc(d.secret)}</code>`;
+    $("name").value = ""; refresh();
+  } catch (e) { $("err").textContent = e.message; }
+};
+
+$("devs").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.act === "revoke" && !confirm("Revoke this device? It will lose access immediately.")) return;
+  await api(`/devices/${b.dataset.id}/${b.dataset.act}`, "POST"); refresh();
+};
+</script>
+</body>
+</html>

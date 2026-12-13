@@ -1,0 +1,6 @@
+{
+  "appId": "com.example.iotauth",
+  "appName": "IoT Auth Console",
+  "webDir": "frontend",
+  "server": { "androidScheme": "http", "cleartext": true }
+}
